@@ -1,0 +1,1068 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>메모</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<style>
+  @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css');
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Pretendard', 'Noto Sans KR', -apple-system, sans-serif; background: #f7f9fa; }
+  ::placeholder { color: #9ca3af; }
+  textarea:focus, input:focus { outline: none; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+  input[type="date"] { font-family: inherit; }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script>
+// Google Drive Sync Layer
+const GAPI_CLIENT_ID = '477082584330-tjm3kuqqn893v0ge1tp0vd4gl06jgsq8.apps.googleusercontent.com';
+const DRIVE_FILE_NAME = 'danu-memo-backup.json';
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+
+let gAccessToken = null;
+
+function initGoogleLogin(callback) {
+  if (!window.google) return;
+  const client = google.accounts.oauth2.initTokenClient({
+    client_id: GAPI_CLIENT_ID,
+    scope: DRIVE_SCOPE,
+    callback: (resp) => {
+      if (resp.access_token) {
+        gAccessToken = resp.access_token;
+        localStorage.setItem('g_token', resp.access_token);
+        if (callback) callback(resp.access_token);
+      }
+    },
+  });
+  return client;
+}
+
+async function driveRequest(url, options) {
+  if (!gAccessToken) return null;
+  const resp = await fetch(url, {
+    ...options,
+    headers: { 'Authorization': 'Bearer ' + gAccessToken, ...(options.headers || {}) },
+  });
+  if (resp.status === 401) { gAccessToken = null; localStorage.removeItem('g_token'); return null; }
+  return resp;
+}
+
+async function findDriveFile() {
+  const resp = await driveRequest(
+    'https://www.googleapis.com/drive/v3/files?q=name%3D%27' + DRIVE_FILE_NAME + '%27+and+trashed%3Dfalse&spaces=drive&fields=files(id,name,modifiedTime)',
+    { method: 'GET' }
+  );
+  if (!resp) return null;
+  const data = await resp.json();
+  return data.files && data.files.length > 0 ? data.files[0] : null;
+}
+
+async function saveToDrive(memos) {
+  if (!gAccessToken) return false;
+  try {
+    const file = await findDriveFile();
+    const content = JSON.stringify(memos);
+    const metadata = { name: DRIVE_FILE_NAME, mimeType: 'application/json' };
+
+    if (file) {
+      // Update existing
+      const form = new FormData();
+      form.append('metadata', new Blob([JSON.stringify({})], { type: 'application/json' }));
+      form.append('file', new Blob([content], { type: 'application/json' }));
+      await driveRequest('https://www.googleapis.com/upload/drive/v3/files/' + file.id + '?uploadType=multipart', {
+        method: 'PATCH', body: form,
+      });
+    } else {
+      // Create new
+      const form = new FormData();
+      form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
+      form.append('file', new Blob([content], { type: 'application/json' }));
+      await driveRequest('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
+        method: 'POST', body: form,
+      });
+    }
+    return true;
+  } catch(e) { console.error('Drive save error:', e); return false; }
+}
+
+async function loadFromDrive() {
+  if (!gAccessToken) return null;
+  try {
+    const file = await findDriveFile();
+    if (!file) return null;
+    const resp = await driveRequest('https://www.googleapis.com/drive/v3/files/' + file.id + '?alt=media', { method: 'GET' });
+    if (!resp) return null;
+    const data = await resp.json();
+    return Array.isArray(data) ? data : null;
+  } catch(e) { console.error('Drive load error:', e); return null; }
+}
+</script>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useRef, useEffect, useCallback } = React;
+
+const PER_PAGE = 50;
+const MAX = 280;
+const STORAGE_KEY = "danu-memo-data";
+const PROFILE_IMG = "data:image/png;base64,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";
+
+function loadMemos() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch(e) {}
+  return [];
+}
+
+function saveMemos(data) {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch(e) { console.error(e); }
+}
+
+function formatTime(iso) {
+  const d = new Date(iso);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  const h = d.getHours();
+  const min = String(d.getMinutes()).padStart(2, "0");
+  const ampm = h < 12 ? "오전" : "오후";
+  const h12 = h === 0 ? 12 : h > 12 ? h - 12 : h;
+  return `${y}-${m}-${day} ${ampm} ${h12}시 ${min}분`;
+}
+
+function CharCounter({ count, max }) {
+  const pct = count / max;
+  const r = 18;
+  const circ = 2 * Math.PI * r;
+  const color = pct > 1 ? "#e0245e" : pct > 0.85 ? "#ffad1f" : "#536471";
+  const remaining = max - count;
+  return (
+    <div style={{ position: "relative", width: 44, height: 44, display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <svg width="44" height="44" style={{ transform: "rotate(-90deg)" }}>
+        <circle cx="22" cy="22" r={r} fill="none" stroke="#eff3f4" strokeWidth="3" />
+        <circle cx="22" cy="22" r={r} fill="none" stroke={color} strokeWidth="3"
+          strokeDasharray={circ} strokeDashoffset={circ - circ * Math.min(pct, 1)}
+          strokeLinecap="round" style={{ transition: "stroke-dashoffset 0.2s ease" }} />
+      </svg>
+      {pct > 0.85 && (
+        <span style={{ position: "absolute", fontSize: 12, fontWeight: 600, color: remaining < 0 ? "#e0245e" : "#536471" }}>
+          {remaining}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function IconBtn({ children, onClick, hoverBg, title }) {
+  const bg = hoverBg || "#f0f0f0";
+  return (
+    <button onClick={onClick} title={title} style={{
+      background: "none", border: "none", cursor: "pointer",
+      padding: 8, borderRadius: "50%", display: "flex",
+      alignItems: "center", justifyContent: "center", transition: "background 0.15s",
+    }}
+      onMouseEnter={(e) => e.currentTarget.style.background = bg}
+      onMouseLeave={(e) => e.currentTarget.style.background = "none"}
+      onTouchStart={(e) => e.currentTarget.style.background = bg}
+      onTouchEnd={(e) => e.currentTarget.style.background = "none"}
+    >{children}</button>
+  );
+}
+
+function MemoApp() {
+  const [memos, setMemos] = useState(loadMemos);
+  const [text, setText] = useState("");
+  const [search, setSearch] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [timeSlot, setTimeSlot] = useState("all");
+  const [imageOnly, setImageOnly] = useState(false);
+  const [showDatePicker, setShowDatePicker] = useState(false);
+  const [showTimePicker, setShowTimePicker] = useState(false);
+  const [imagePreview, setImagePreview] = useState(null);
+  const [page, setPage] = useState(1);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [editText, setEditText] = useState("");
+  const [lightboxImg, setLightboxImg] = useState(null);
+  const [replyTo, setReplyTo] = useState(null);
+  const [focusedMemoId, setFocusedMemoId] = useState(null);
+  const [gSynced, setGSynced] = useState(false);
+  const [gLoggedIn, setGLoggedIn] = useState(!!localStorage.getItem('g_token'));
+  const [syncStatus, setSyncStatus] = useState("");
+  const gClient = useRef(null);
+  const syncTimer = useRef(null);
+  const fileRef = useRef(null);
+  const importRef = useRef(null);
+  const menuRef = useRef(null);
+  const textareaRef = useRef(null);
+
+  // Init Google login
+  useEffect(() => {
+    const tryInit = () => {
+      if (window.google) {
+        gClient.current = initGoogleLogin((token) => {
+          setGLoggedIn(true);
+          setSyncStatus("로그인 완료");
+          setTimeout(() => setSyncStatus(""), 2000);
+          // Load from drive on login
+          loadFromDrive().then(data => {
+            if (data && data.length > 0) {
+              // Merge: keep newer version
+              const local = loadMemos();
+              if (data.length >= local.length || local.length === 0) {
+                setMemos(data);
+                saveMemos(data);
+                setSyncStatus("드라이브에서 불러옴 ✓");
+              } else {
+                saveToDrive(local);
+                setSyncStatus("드라이브에 업로드 ✓");
+              }
+              setTimeout(() => setSyncStatus(""), 2000);
+            }
+          });
+        });
+        // Try restoring saved token
+        const saved = localStorage.getItem('g_token');
+        if (saved) {
+          gAccessToken = saved;
+          setGLoggedIn(true);
+          loadFromDrive().then(data => {
+            if (data && data.length > 0) {
+              const local = loadMemos();
+              const merged = [...data, ...local];
+              const unique = merged.filter((m, i, arr) => arr.findIndex(x => x.id === m.id) === i);
+              if (unique.length > local.length) {
+                setMemos(unique);
+                saveMemos(unique);
+                setSyncStatus("동기화 완료 ✓");
+                setTimeout(() => setSyncStatus(""), 2000);
+              }
+            }
+          });
+        }
+      } else {
+        setTimeout(tryInit, 500);
+      }
+    };
+    tryInit();
+  }, []);
+
+  // Auto-sync to Drive with debounce
+  const syncToDrive = useCallback((data) => {
+    if (!gAccessToken) return;
+    if (syncTimer.current) clearTimeout(syncTimer.current);
+    syncTimer.current = setTimeout(async () => {
+      setSyncStatus("동기화 중...");
+      const ok = await saveToDrive(data);
+      setSyncStatus(ok ? "동기화 완료 ✓" : "동기화 실패");
+      setTimeout(() => setSyncStatus(""), 2000);
+    }, 2000);
+  }, []);
+
+  const handleGoogleLogin = () => {
+    if (gClient.current) gClient.current.requestAccessToken();
+  };
+
+  useEffect(() => {
+    const handler = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handler);
+    document.addEventListener("touchstart", handler);
+    return () => { document.removeEventListener("mousedown", handler); document.removeEventListener("touchstart", handler); };
+  }, []);
+
+  const updateMemos = (data) => {
+    setMemos(data);
+    saveMemos(data);
+    syncToDrive(data);
+  };
+
+  const filtered = memos.filter((m) => {
+    if (search && !m.text.toLowerCase().includes(search.toLowerCase())) return false;
+    const d = new Date(m.timestamp);
+    if (dateFrom && d < new Date(dateFrom + "T00:00:00")) return false;
+    if (dateTo && d > new Date(dateTo + "T23:59:59")) return false;
+    const h = d.getHours();
+    if (timeSlot === "morning" && (h < 6 || h >= 12)) return false;
+    if (timeSlot === "afternoon" && (h < 12 || h >= 18)) return false;
+    if (timeSlot === "evening" && (h < 18 || h >= 24)) return false;
+    if (timeSlot === "night" && (h < 0 || h >= 6)) return false;
+    if (imageOnly && !m.image) return false;
+    return true;
+  });
+  const hasFilter = search || dateFrom || dateTo || timeSlot !== "all" || imageOnly;
+  const sorted = [...filtered].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+  const totalPages = Math.max(1, Math.ceil(sorted.length / PER_PAGE));
+  const paginated = sorted.slice((page - 1) * PER_PAGE, page * PER_PAGE);
+
+  const handlePost = () => {
+    if (!text.trim() && !imagePreview) return;
+    if (text.length > MAX) return;
+    const newMemo = { id: Date.now(), text: text.trim(), timestamp: new Date().toISOString(), image: imagePreview };
+    if (replyTo) newMemo.parentId = replyTo.id;
+    updateMemos([newMemo, ...memos]);
+    setText(""); setImagePreview(null); setPage(1); setReplyTo(null);
+  };
+
+  const handleDelete = (id) => {
+    if (!confirm("삭제할까요?")) return;
+    const updated = memos.filter((m) => m.id !== id);
+    updateMemos(updated);
+    if (paginated.length === 1 && page > 1) setPage(page - 1);
+  };
+
+  const handleEditStart = (memo) => { setEditingId(memo.id); setEditText(memo.text); };
+  const handleEditSave = (id) => {
+    if (editText.length > MAX) return;
+    updateMemos(memos.map((m) => m.id === id ? { ...m, text: editText.trim() } : m));
+    setEditingId(null); setEditText("");
+  };
+  const handleEditCancel = () => { setEditingId(null); setEditText(""); };
+
+  const handleFileChange = (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) {
+      const reader = new FileReader();
+      reader.onload = (ev) => setImagePreview(ev.target.result);
+      reader.readAsDataURL(file);
+    }
+    e.target.value = "";
+  };
+
+  const handleExport = () => {
+    const blob = new Blob([JSON.stringify(memos, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "memo-backup-" + new Date().toISOString().slice(0, 10) + ".json";
+    a.click();
+    URL.revokeObjectURL(url);
+    setMenuOpen(false);
+  };
+
+  const handleImport = (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const data = JSON.parse(ev.target.result);
+        if (Array.isArray(data)) {
+          const merged = [...data, ...memos];
+          const unique = merged.filter((m, i, arr) => arr.findIndex((x) => x.id === m.id) === i);
+          updateMemos(unique);
+          setPage(1);
+          alert(data.length + "개 메모 가져오기 완료!");
+        }
+      } catch(err) { alert("올바른 JSON 파일이 아니에요."); }
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+    setMenuOpen(false);
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) handlePost();
+  };
+
+  const chipBase = {
+    padding: "6px 14px", borderRadius: 20, fontSize: 13, fontWeight: 500,
+    cursor: "pointer", border: "1px solid #cfd9de", background: "#fff", color: "#536471",
+    display: "inline-flex", alignItems: "center", gap: 4, whiteSpace: "nowrap",
+    fontFamily: "inherit",
+  };
+  const chipActive = { ...chipBase, border: "1.5px solid #1d9bf0", background: "#e8f5fe", color: "#1d9bf0" };
+  const timeLabels = { morning: "오전", afternoon: "오후", evening: "저녁", night: "새벽" };
+  const hasDate = dateFrom || dateTo;
+  const hasTime = timeSlot !== "all";
+  const miniInput = {
+    border: "1px solid #cfd9de", borderRadius: 8, padding: "6px 8px",
+    fontSize: 13, color: "#0f1419", outline: "none", background: "#fff", fontFamily: "inherit",
+  };
+
+  const getReplyCount = (id) => memos.filter(m => m.parentId === id).length;
+
+  // Get parent chain (ancestors) from a memo up to root
+  const getParentChain = (memoId) => {
+    const chain = [];
+    let current = memos.find(m => m.id === memoId);
+    while (current && current.parentId) {
+      const parent = memos.find(m => m.id === current.parentId);
+      if (!parent) break;
+      chain.unshift(parent);
+      current = parent;
+    }
+    return chain;
+  };
+
+  // Get direct replies to a memo
+  const getDirectReplies = (id) => memos.filter(m => m.parentId === id).sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+
+  const openThread = (memoId) => setFocusedMemoId(memoId);
+
+  // Edit box (shared)
+  const renderEditBox = (memo) => (
+    <div style={{ marginTop: 4 }}>
+      <textarea value={editText} onChange={(e) => setEditText(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) handleEditSave(memo.id); if (e.key === "Escape") handleEditCancel(); }}
+        style={{
+          width: "100%", minHeight: 60, border: "1px solid #1d9bf0", borderRadius: 8,
+          padding: 10, fontSize: 15, lineHeight: 1.5, color: "#0f1419",
+          fontFamily: "inherit", resize: "none", background: "#f8fbfe",
+        }} autoFocus />
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 8 }}>
+        <CharCounter count={editText.length} max={MAX} />
+        <div style={{ display: "flex", gap: 8 }}>
+          <button onClick={handleEditCancel} style={{
+            padding: "6px 16px", borderRadius: 20, border: "1px solid #cfd9de",
+            background: "#fff", cursor: "pointer", fontSize: 14, fontWeight: 600, color: "#536471", fontFamily: "inherit",
+          }}>취소</button>
+          <button onClick={() => handleEditSave(memo.id)}
+            disabled={!editText.trim() || editText.length > MAX}
+            style={{
+              padding: "6px 16px", borderRadius: 20, border: "none",
+              background: !editText.trim() || editText.length > MAX ? "#8ecdf8" : "#1d9bf0",
+              cursor: !editText.trim() || editText.length > MAX ? "default" : "pointer",
+              fontSize: 14, fontWeight: 600, color: "#fff", fontFamily: "inherit",
+            }}>저장</button>
+        </div>
+      </div>
+    </div>
+  );
+
+  // Timeline item (normal feed)
+  const renderTimelineItem = (memo) => {
+    const parent = memo.parentId ? memos.find(m => m.id === memo.parentId) : null;
+    const replyCount = getReplyCount(memo.id);
+    return (
+      <div key={memo.id}>
+        {parent && (
+          <div onClick={() => openThread(memo.id)} style={{
+            padding: "8px 16px 0 70px", fontSize: 13, color: "#536471",
+            cursor: "pointer", display: "flex", alignItems: "center", gap: 4,
+          }}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#536471" strokeWidth="2" strokeLinecap="round"><path d="M9 17l-5-5 5-5"/><path d="M4 12h11a4 4 0 010 8h-1"/></svg>
+            <span>{parent.text.slice(0, 40)}{parent.text.length > 40 ? "…" : ""}</span>
+          </div>
+        )}
+        <div style={{ padding: "14px 16px", borderBottom: "1px solid #eff3f4" }}>
+          <div style={{ display: "flex", gap: 12 }}>
+            <div style={{
+              width: 42, height: 42, borderRadius: "50%",
+              overflow: "hidden", flexShrink: 0,
+            }}><img src={PROFILE_IMG} style={{ width: "100%", height: "100%", objectFit: "cover" }} /></div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap" }}>
+                  <span style={{ fontWeight: 700, fontSize: 15, color: "#0f1419" }}>Danu</span>
+                  <span onClick={() => openThread(memo.id)} style={{ color: "#536471", fontSize: 13, cursor: "pointer" }}>{formatTime(memo.timestamp)}</span>
+                </div>
+                <div style={{ display: "flex", gap: 2 }}>
+                  {editingId !== memo.id && (
+                    <IconBtn onClick={() => handleEditStart(memo)} hoverBg="#e8f5fe" title="수정">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#536471" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" />
+                        <path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z" />
+                      </svg>
+                    </IconBtn>
+                  )}
+                  <button onClick={() => handleDelete(memo.id)} style={{
+                    background: "none", border: "none", cursor: "pointer",
+                    color: "#536471", fontSize: 18, padding: "4px 8px",
+                    borderRadius: "50%", transition: "all 0.15s", lineHeight: 1,
+                  }}>×</button>
+                </div>
+              </div>
+              {editingId === memo.id ? renderEditBox(memo) : (
+                <p style={{ fontSize: 15, lineHeight: 1.55, color: "#0f1419", marginTop: 4, wordBreak: "break-word", whiteSpace: "pre-wrap" }}>{memo.text}</p>
+              )}
+              {memo.image && (
+                <img src={memo.image} onClick={() => setLightboxImg(memo.image)} style={{
+                  width: "100%", maxHeight: 280, objectFit: "contain", borderRadius: 16, marginTop: 10, border: "1px solid #eff3f4", cursor: "pointer", background: "#f7f9fa",
+                }} />
+              )}
+              <div style={{ display: "flex", gap: 12, marginTop: 8 }}>
+                <button onClick={() => { setReplyTo(memo); setFocusedMemoId(null); window.scrollTo(0, 0); setTimeout(() => textareaRef.current && textareaRef.current.focus(), 100); }} style={{
+                  background: "none", border: "none", cursor: "pointer",
+                  display: "flex", alignItems: "center", gap: 4, color: "#536471", fontSize: 13, padding: "2px 0",
+                }}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#536471" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/>
+                  </svg>
+                  답글
+                  {replyCount > 0 && (
+                    <span onClick={(e) => { e.stopPropagation(); openThread(memo.id); }} style={{ color: "#1d9bf0", fontWeight: 600, cursor: "pointer" }}>
+                      ({replyCount})
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // Thread view: parent chain (small) → focused memo (big) → direct replies (small, branching)
+  const renderFocusedThread = () => {
+    const focused = memos.find(m => m.id === focusedMemoId);
+    if (!focused) return null;
+    const parentChain = getParentChain(focused.id);
+    const directReplies = getDirectReplies(focused.id);
+
+    return (
+      <div>
+        {/* Header */}
+        <div style={{
+          padding: "12px 16px", borderBottom: "1px solid #eff3f4",
+          display: "flex", alignItems: "center", gap: 10,
+        }}>
+          <button onClick={() => setFocusedMemoId(null)} style={{
+            background: "none", border: "none", cursor: "pointer", padding: 4, display: "flex",
+          }}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0f1419" strokeWidth="2.5" strokeLinecap="round"><path d="M19 12H5M12 5l-7 7 7 7"/></svg>
+          </button>
+          <span style={{ fontWeight: 700, fontSize: 16, color: "#0f1419" }}>게시물</span>
+        </div>
+
+        {/* Parent chain (small, with connecting line) */}
+        {parentChain.map((p, idx) => {
+          const pReplyCount = getReplyCount(p.id);
+          const isFirst = idx === 0;
+          return (
+          <div key={p.id} style={{ position: "relative", padding: "0 16px" }}>
+            <div style={{ position: "absolute", left: 36, top: isFirst ? 30 : 0, bottom: 0, width: 2, background: "#cfd9de" }} />
+            <div style={{ display: "flex", gap: 12, padding: "12px 0" }}>
+              <div onClick={() => openThread(p.id)} style={{
+                width: 36, height: 36, borderRadius: "50%",
+                overflow: "hidden", flexShrink: 0, zIndex: 1, cursor: "pointer",
+              }}><img src={PROFILE_IMG} style={{ width: "100%", height: "100%", objectFit: "cover" }} /></div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+                  <span style={{ fontWeight: 700, fontSize: 14, color: "#0f1419" }}>Danu</span>
+                  <span onClick={() => openThread(p.id)} style={{ color: "#536471", fontSize: 12, cursor: "pointer" }}>{formatTime(p.timestamp)}</span>
+                </div>
+                <p onClick={() => openThread(p.id)} style={{ fontSize: 14, lineHeight: 1.5, color: "#0f1419", marginTop: 2, wordBreak: "break-word", whiteSpace: "pre-wrap", cursor: "pointer" }}>{p.text}</p>
+                {p.image && (
+                  <img src={p.image} onClick={(e) => { e.stopPropagation(); setLightboxImg(p.image); }} style={{
+                    width: "100%", maxHeight: 160, objectFit: "contain", borderRadius: 12, marginTop: 6, border: "1px solid #eff3f4", cursor: "pointer", background: "#f7f9fa",
+                  }} />
+                )}
+                <div style={{ display: "flex", gap: 12, marginTop: 6 }}>
+                  <button onClick={() => { setReplyTo(p); window.scrollTo(0, 0); setTimeout(() => textareaRef.current && textareaRef.current.focus(), 100); }} style={{
+                    background: "none", border: "none", cursor: "pointer",
+                    display: "flex", alignItems: "center", gap: 4, color: "#536471", fontSize: 12, padding: "2px 0",
+                  }}>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#536471" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/>
+                    </svg>
+                    답글
+                    {pReplyCount > 0 && (
+                      <span onClick={(e) => { e.stopPropagation(); openThread(p.id); }} style={{ color: "#1d9bf0", fontWeight: 600, cursor: "pointer" }}>
+                        ({pReplyCount})
+                      </span>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+          );
+        })}
+
+        {/* Focused memo - BIG */}
+        <div style={{ padding: "16px", borderBottom: directReplies.length > 0 ? "none" : "6px solid #eff3f4" }}>
+          {parentChain.length > 0 && (
+            <div style={{ width: 2, height: 12, background: "#cfd9de", marginLeft: 20, marginBottom: -4 }} />
+          )}
+          <div style={{ display: "flex", gap: 12, marginBottom: 12 }}>
+            <div style={{
+              width: 48, height: 48, borderRadius: "50%",
+              overflow: "hidden", flexShrink: 0,
+            }}><img src={PROFILE_IMG} style={{ width: "100%", height: "100%", objectFit: "cover" }} /></div>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 16, color: "#0f1419" }}>Danu</div>
+            </div>
+            <div style={{ marginLeft: "auto", display: "flex", gap: 2 }}>
+              {editingId !== focused.id && (
+                <IconBtn onClick={() => handleEditStart(focused)} hoverBg="#e8f5fe" title="수정">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#536471" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" />
+                    <path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z" />
+                  </svg>
+                </IconBtn>
+              )}
+              <button onClick={() => handleDelete(focused.id)} style={{
+                background: "none", border: "none", cursor: "pointer",
+                color: "#536471", fontSize: 18, padding: "4px 8px",
+                borderRadius: "50%", transition: "all 0.15s", lineHeight: 1,
+              }}>×</button>
+            </div>
+          </div>
+          {editingId === focused.id ? renderEditBox(focused) : (
+            <p style={{ fontSize: 18, lineHeight: 1.6, color: "#0f1419", wordBreak: "break-word", whiteSpace: "pre-wrap" }}>{focused.text}</p>
+          )}
+          {focused.image && (
+            <img src={focused.image} onClick={() => setLightboxImg(focused.image)} style={{
+              width: "100%", maxHeight: 360, objectFit: "contain", borderRadius: 16, marginTop: 12, border: "1px solid #eff3f4", cursor: "pointer", background: "#f7f9fa",
+            }} />
+          )}
+          <div style={{ color: "#536471", fontSize: 14, marginTop: 12, paddingBottom: 12, borderBottom: "1px solid #eff3f4" }}>
+            {formatTime(focused.timestamp)}
+          </div>
+          <div style={{ display: "flex", gap: 16, padding: "10px 0", borderBottom: "1px solid #eff3f4" }}>
+            <button onClick={() => { setReplyTo(focused); window.scrollTo(0, 0); setTimeout(() => textareaRef.current && textareaRef.current.focus(), 100); }} style={{
+              background: "none", border: "none", cursor: "pointer",
+              display: "flex", alignItems: "center", gap: 4, color: "#536471", fontSize: 14, padding: "2px 0",
+            }}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#536471" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/>
+              </svg>
+              답글 달기
+            </button>
+          </div>
+        </div>
+
+        {/* All replies, grouped by parent - lines connect parent→child chains */}
+        {(() => {
+          const allReplies = [];
+          const collectAll = (parentId) => {
+            const replies = getDirectReplies(parentId);
+            replies.forEach(r => { allReplies.push(r); collectAll(r.id); });
+          };
+          collectAll(focused.id);
+
+          return allReplies.map((reply, idx) => {
+            const replyCount = getReplyCount(reply.id);
+            const nextReply = allReplies[idx + 1];
+            const prevReply = allReplies[idx - 1];
+
+            // Show line going DOWN if next reply is a direct child of this reply
+            const nextIsChild = nextReply && nextReply.parentId === reply.id;
+            const showLineDown = nextIsChild;
+
+            // Show line UP if previous reply is the direct parent of this reply
+            const prevIsParent = prevReply && prevReply.id === reply.parentId;
+            // Or if previous reply is a sibling AND prev also had a line down to here
+            const prevIsSibling = prevReply && prevReply.parentId === reply.parentId;
+            // For siblings: check that between prev sibling and this, there are no items from other branches
+            // Simple check: prev is sibling means they share parent, and prev is immediately before
+            const showLineUp = prevIsParent || prevIsSibling;
+
+            return (
+              <div key={reply.id} style={{ position: "relative", padding: "0 16px" }}>
+                {showLineDown && (
+                  <div style={{ position: "absolute", left: 34, top: 30, bottom: 0, width: 2, background: "#cfd9de" }} />
+                )}
+                {showLineUp && (
+                  <div style={{ position: "absolute", left: 34, top: 0, height: 18, width: 2, background: "#cfd9de" }} />
+                )}
+                <div style={{ display: "flex", gap: 12, padding: "12px 0", borderBottom: "1px solid #eff3f4" }}>
+                  <div style={{
+                    width: 36, height: 36, borderRadius: "50%",
+                    overflow: "hidden", flexShrink: 0, zIndex: 1,
+                  }}><img src={PROFILE_IMG} style={{ width: "100%", height: "100%", objectFit: "cover" }} /></div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                      <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap" }}>
+                        <span style={{ fontWeight: 700, fontSize: 14, color: "#0f1419" }}>Danu</span>
+                        <span onClick={() => openThread(reply.id)} style={{ color: "#536471", fontSize: 12, cursor: "pointer" }}>{formatTime(reply.timestamp)}</span>
+                      </div>
+                      <div style={{ display: "flex", gap: 2 }}>
+                        {editingId !== reply.id && (
+                          <IconBtn onClick={() => handleEditStart(reply)} hoverBg="#e8f5fe" title="수정">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#536471" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7" />
+                              <path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z" />
+                            </svg>
+                          </IconBtn>
+                        )}
+                        <button onClick={() => handleDelete(reply.id)} style={{
+                          background: "none", border: "none", cursor: "pointer",
+                          color: "#536471", fontSize: 16, padding: "2px 6px",
+                          borderRadius: "50%", lineHeight: 1,
+                        }}>×</button>
+                      </div>
+                    </div>
+                    {editingId === reply.id ? renderEditBox(reply) : (
+                      <p style={{ fontSize: 14, lineHeight: 1.5, color: "#0f1419", marginTop: 2, wordBreak: "break-word", whiteSpace: "pre-wrap" }}>{reply.text}</p>
+                    )}
+                    {reply.image && (
+                      <img src={reply.image} onClick={() => setLightboxImg(reply.image)} style={{
+                        width: "100%", maxHeight: 200, objectFit: "contain", borderRadius: 12, marginTop: 8, border: "1px solid #eff3f4", cursor: "pointer", background: "#f7f9fa",
+                      }} />
+                    )}
+                    <div style={{ display: "flex", gap: 12, marginTop: 6 }}>
+                      <button onClick={() => { setReplyTo(reply); window.scrollTo(0, 0); setTimeout(() => textareaRef.current && textareaRef.current.focus(), 100); }} style={{
+                        background: "none", border: "none", cursor: "pointer",
+                        display: "flex", alignItems: "center", gap: 4, color: "#536471", fontSize: 12, padding: "2px 0",
+                      }}>
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#536471" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/>
+                        </svg>
+                        답글
+                        {replyCount > 0 && (
+                          <span onClick={(e) => { e.stopPropagation(); openThread(reply.id); }} style={{ color: "#1d9bf0", fontWeight: 600, cursor: "pointer" }}>
+                            ({replyCount})
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          });
+        })()}
+        {getDirectReplies(focused.id).length === 0 && (
+          <div style={{ padding: "30px 20px", textAlign: "center", color: "#536471", fontSize: 14 }}>
+            아직 답글이 없어요
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div style={{ minHeight: "100vh", background: "#f7f9fa" }}>
+      <div style={{
+        maxWidth: 520, margin: "0 auto", background: "#fff", minHeight: "100vh",
+        borderLeft: "1px solid #eff3f4", borderRight: "1px solid #eff3f4",
+      }}>
+        {/* Header */}
+        <div style={{
+          position: "sticky", top: 0, zIndex: 10,
+          background: "rgba(255,255,255,0.92)", backdropFilter: "blur(12px)", WebkitBackdropFilter: "blur(12px)",
+          borderBottom: "1px solid #eff3f4", padding: "14px 16px",
+          display: "flex", alignItems: "center", justifyContent: "space-between",
+        }}>
+          <h1 onClick={() => { setFocusedMemoId(null); setReplyTo(null); setPage(1); window.scrollTo(0, 0); }} style={{ fontSize: 20, fontWeight: 800, color: "#0f1419", letterSpacing: "-0.02em", cursor: "pointer" }}>
+            ✏️ 메모
+          </h1>
+          <div style={{ display: "flex", gap: 2, alignItems: "center" }}>
+            <IconBtn onClick={() => {
+              setSearchOpen(!searchOpen); setSearch(""); setPage(1);
+              setDateFrom(""); setDateTo(""); setTimeSlot("all"); setImageOnly(false);
+              setShowDatePicker(false); setShowTimePicker(false);
+            }} title="검색">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#536471" strokeWidth="2.5" strokeLinecap="round">
+                <circle cx="11" cy="11" r="7" /><line x1="16.5" y1="16.5" x2="21" y2="21" />
+              </svg>
+            </IconBtn>
+            <div ref={menuRef} style={{ position: "relative" }}>
+              <IconBtn onClick={() => setMenuOpen(!menuOpen)} title="메뉴">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#536471" strokeWidth="2.5" strokeLinecap="round">
+                  <circle cx="12" cy="5" r="1.5" fill="#536471" /><circle cx="12" cy="12" r="1.5" fill="#536471" /><circle cx="12" cy="19" r="1.5" fill="#536471" />
+                </svg>
+              </IconBtn>
+              {menuOpen && (
+                <div style={{
+                  position: "absolute", right: 0, top: 44,
+                  background: "#fff", borderRadius: 12, padding: "6px 0",
+                  boxShadow: "0 4px 24px rgba(0,0,0,0.15)", minWidth: 180, zIndex: 20,
+                  animation: "fadeIn 0.15s ease",
+                }}>
+                  <button onClick={handleExport} style={{
+                    display: "flex", alignItems: "center", gap: 10, width: "100%",
+                    padding: "12px 16px", border: "none", background: "none",
+                    cursor: "pointer", fontSize: 15, color: "#0f1419", textAlign: "left", fontFamily: "inherit",
+                  }}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#536471" strokeWidth="2" strokeLinecap="round">
+                      <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
+                    </svg>
+                    JSON 다운로드
+                  </button>
+                  <button onClick={() => importRef.current && importRef.current.click()} style={{
+                    display: "flex", alignItems: "center", gap: 10, width: "100%",
+                    padding: "12px 16px", border: "none", background: "none",
+                    cursor: "pointer", fontSize: 15, color: "#0f1419", textAlign: "left", fontFamily: "inherit",
+                  }}>
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#536471" strokeWidth="2" strokeLinecap="round">
+                      <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" />
+                    </svg>
+                    JSON 업로드
+                  </button>
+                  <input ref={importRef} type="file" accept=".json" style={{display:"none"}} onChange={handleImport} />
+                  <div style={{ height: 1, background: "#eff3f4", margin: "4px 0" }} />
+                  {!gLoggedIn ? (
+                    <button onClick={() => { handleGoogleLogin(); setMenuOpen(false); }} style={{
+                      display: "flex", alignItems: "center", gap: 10, width: "100%",
+                      padding: "12px 16px", border: "none", background: "none",
+                      cursor: "pointer", fontSize: 15, color: "#1d9bf0", textAlign: "left", fontFamily: "inherit", fontWeight: 600,
+                    }}>
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1d9bf0" strokeWidth="2" strokeLinecap="round">
+                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                      </svg>
+                      Google Drive 연결
+                    </button>
+                  ) : (
+                    <div style={{ padding: "10px 16px", fontSize: 13, color: "#2e8b57", display: "flex", alignItems: "center", gap: 6 }}>
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2e8b57" strokeWidth="2.5" strokeLinecap="round"><path d="M20 6L9 17l-5-5"/></svg>
+                      Drive 연결됨
+                    </div>
+                  )}
+                  <div style={{ height: 1, background: "#eff3f4", margin: "4px 0" }} />
+                  <div style={{ padding: "10px 16px", fontSize: 13, color: "#536471" }}>
+                    총 {memos.length}개 메모
+                    {syncStatus && <span style={{ marginLeft: 8, color: syncStatus.includes("✓") ? "#2e8b57" : syncStatus.includes("실패") ? "#e0245e" : "#536471" }}>{syncStatus}</span>}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Search */}
+        {searchOpen && (
+          <div>
+            <div style={{ padding: "10px 16px", borderBottom: "1px solid #eff3f4" }}>
+              <div style={{
+                display: "flex", alignItems: "center", gap: 8,
+                background: "#eff3f4", borderRadius: 24, padding: "8px 14px",
+              }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#536471" strokeWidth="2.5" strokeLinecap="round">
+                  <circle cx="11" cy="11" r="7" /><line x1="16.5" y1="16.5" x2="21" y2="21" />
+                </svg>
+                <input type="text" placeholder="메모 검색..." value={search}
+                  onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+                  style={{ flex: 1, border: "none", background: "none", fontSize: 15, color: "#0f1419", outline: "none" }}
+                  autoFocus />
+                {search && (
+                  <button onClick={() => { setSearch(""); setPage(1); }} style={{
+                    background: "#536471", border: "none", borderRadius: "50%",
+                    width: 20, height: 20, cursor: "pointer", display: "flex",
+                    alignItems: "center", justifyContent: "center", color: "#fff", fontSize: 12, fontWeight: 700,
+                  }}>×</button>
+                )}
+              </div>
+            </div>
+
+            <div style={{ padding: "8px 16px", borderBottom: "1px solid #eff3f4", display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <button onClick={() => { setShowDatePicker(!showDatePicker); setShowTimePicker(false); }}
+                style={hasDate ? chipActive : chipBase}>
+                📅 {hasDate ? (dateFrom || "?") + " ~ " + (dateTo || "?") : "날짜"}
+                {hasDate && <span onClick={(e) => { e.stopPropagation(); setDateFrom(""); setDateTo(""); setShowDatePicker(false); setPage(1); }}
+                  style={{ marginLeft: 2, fontWeight: 700 }}>×</span>}
+              </button>
+              <button onClick={() => { setShowTimePicker(!showTimePicker); setShowDatePicker(false); }}
+                style={hasTime ? chipActive : chipBase}>
+                🕐 {hasTime ? timeLabels[timeSlot] : "시간대"}
+                {hasTime && <span onClick={(e) => { e.stopPropagation(); setTimeSlot("all"); setShowTimePicker(false); setPage(1); }}
+                  style={{ marginLeft: 2, fontWeight: 700 }}>×</span>}
+              </button>
+              <button onClick={() => { setImageOnly(!imageOnly); setPage(1); }}
+                style={imageOnly ? chipActive : chipBase}>
+                📷 이미지
+              </button>
+            </div>
+
+            {showDatePicker && (
+              <div style={{
+                padding: "10px 16px", background: "#f7f9fa",
+                borderBottom: "1px solid #eff3f4", display: "flex", gap: 10, alignItems: "center",
+                animation: "fadeIn 0.15s ease",
+              }}>
+                <input type="date" value={dateFrom} onChange={(e) => { setDateFrom(e.target.value); setPage(1); }} style={miniInput} />
+                <span style={{ color: "#536471", fontSize: 13 }}>~</span>
+                <input type="date" value={dateTo} onChange={(e) => { setDateTo(e.target.value); setPage(1); }} style={miniInput} />
+                <button onClick={() => setShowDatePicker(false)} style={{
+                  background: "#1d9bf0", color: "#fff", border: "none", borderRadius: 16,
+                  padding: "5px 12px", fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: "inherit",
+                }}>적용</button>
+              </div>
+            )}
+
+            {showTimePicker && (
+              <div style={{
+                padding: "10px 16px", background: "#f7f9fa",
+                borderBottom: "1px solid #eff3f4", display: "flex", gap: 6, flexWrap: "wrap",
+                animation: "fadeIn 0.15s ease",
+              }}>
+                {[
+                  { val: "morning", label: "오전 (6~12시)" },
+                  { val: "afternoon", label: "오후 (12~18시)" },
+                  { val: "evening", label: "저녁 (18~24시)" },
+                  { val: "night", label: "새벽 (0~6시)" },
+                ].map((t) => (
+                  <button key={t.val} onClick={() => { setTimeSlot(t.val); setShowTimePicker(false); setPage(1); }} style={{
+                    padding: "5px 12px", borderRadius: 16, fontSize: 13, fontFamily: "inherit",
+                    border: timeSlot === t.val ? "1.5px solid #1d9bf0" : "1px solid #cfd9de",
+                    background: timeSlot === t.val ? "#e8f5fe" : "#fff",
+                    color: timeSlot === t.val ? "#1d9bf0" : "#536471",
+                    cursor: "pointer", fontWeight: 500,
+                  }}>{t.label}</button>
+                ))}
+              </div>
+            )}
+
+            {hasFilter && (
+              <div style={{ padding: "8px 16px", fontSize: 13, color: "#536471", borderBottom: "1px solid #eff3f4" }}>
+                {filtered.length}개 결과
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Compose */}
+        <div style={{ padding: "16px", borderBottom: "6px solid #eff3f4" }}>
+          {replyTo && (
+            <div style={{
+              display: "flex", alignItems: "center", justifyContent: "space-between",
+              padding: "8px 12px", marginBottom: 10, background: "#f0f7ff",
+              borderRadius: 10, fontSize: 13, color: "#536471",
+            }}>
+              <span>↩ <b style={{ color: "#0f1419" }}>답글 작성 중</b> — {replyTo.text.slice(0, 30)}{replyTo.text.length > 30 ? "…" : ""}</span>
+              <button onClick={() => setReplyTo(null)} style={{
+                background: "none", border: "none", cursor: "pointer",
+                color: "#536471", fontSize: 16, fontWeight: 700, padding: "0 4px",
+              }}>×</button>
+            </div>
+          )}
+          <div style={{ display: "flex", gap: 12 }}>
+            <div style={{
+              width: 42, height: 42, borderRadius: "50%",
+              overflow: "hidden", flexShrink: 0,
+            }}><img src={PROFILE_IMG} style={{ width: "100%", height: "100%", objectFit: "cover" }} /></div>
+            <div style={{ flex: 1 }}>
+              <textarea ref={textareaRef} placeholder="무슨 생각을 하고 있나요?" value={text}
+                onChange={(e) => setText(e.target.value)} onKeyDown={handleKeyDown}
+                style={{
+                  width: "100%", minHeight: 60, border: "none", resize: "none",
+                  fontSize: 16, lineHeight: 1.5, color: "#0f1419", fontFamily: "inherit",
+                }} rows={2} />
+              {imagePreview && (
+                <div style={{ position: "relative", marginTop: 8 }}>
+                  <img src={imagePreview} style={{
+                    width: "100%", maxHeight: 200, objectFit: "contain",
+                    borderRadius: 16, border: "1px solid #eff3f4",
+                    background: "#f7f9fa",
+                  }} />
+                  <button onClick={() => setImagePreview(null)} style={{
+                    position: "absolute", top: 6, right: 6,
+                    background: "rgba(0,0,0,0.7)", border: "none", borderRadius: "50%",
+                    width: 28, height: 28, cursor: "pointer", color: "#fff", fontSize: 14,
+                    fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center",
+                  }}>×</button>
+                </div>
+              )}
+              <div style={{
+                display: "flex", alignItems: "center", justifyContent: "space-between",
+                borderTop: "1px solid #eff3f4", marginTop: 12, paddingTop: 12,
+              }}>
+                <div>
+                  <input ref={fileRef} type="file" accept="image/*" style={{display:"none"}} onChange={handleFileChange} />
+                  <IconBtn onClick={() => fileRef.current && fileRef.current.click()} hoverBg="#e8f5fe">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#1d9bf0" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="3" y="3" width="18" height="18" rx="3" />
+                      <circle cx="8.5" cy="8.5" r="1.5" fill="#1d9bf0" stroke="none" />
+                      <path d="M21 15l-5-5L5 21" />
+                    </svg>
+                  </IconBtn>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                  {text.length > 0 && <CharCounter count={text.length} max={MAX} />}
+                  <button onClick={handlePost}
+                    disabled={(!text.trim() && !imagePreview) || text.length > MAX}
+                    style={{
+                      background: (!text.trim() && !imagePreview) || text.length > MAX ? "#8ecdf8" : "#1d9bf0",
+                      color: "#fff", border: "none", borderRadius: 24,
+                      padding: "9px 20px", fontSize: 15, fontWeight: 700, fontFamily: "inherit",
+                      cursor: (!text.trim() && !imagePreview) || text.length > MAX ? "default" : "pointer",
+                      transition: "background 0.15s",
+                    }}>기록</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Timeline */}
+        {focusedMemoId ? renderFocusedThread() : (
+          paginated.map((memo) => renderTimelineItem(memo))
+        )}
+        {!focusedMemoId && paginated.length === 0 && (
+          <div style={{ padding: "60px 20px", textAlign: "center", color: "#536471", fontSize: 15 }}>
+            {search ? '"' + search + '"에 대한 검색 결과가 없어요' : hasFilter ? "조건에 맞는 메모가 없어요" : "아직 메모가 없어요"}
+          </div>
+        )}
+
+        {/* Pagination */}
+        {totalPages > 1 && (
+          <div style={{
+            display: "flex", alignItems: "center", justifyContent: "center",
+            gap: 8, padding: "20px 16px", borderTop: "1px solid #eff3f4",
+          }}>
+            <button onClick={() => setPage(Math.max(1, page - 1))} disabled={page === 1}
+              style={{
+                padding: "8px 14px", borderRadius: 20, border: "1px solid #eff3f4", fontFamily: "inherit",
+                background: page === 1 ? "#f7f9fa" : "#fff", cursor: page === 1 ? "default" : "pointer",
+                color: page === 1 ? "#c4cfd6" : "#536471", fontSize: 14, fontWeight: 600,
+              }}>← 이전</button>
+            <span style={{ fontSize: 14, color: "#536471", fontWeight: 500, padding: "0 8px" }}>
+              {page} / {totalPages}
+            </span>
+            <button onClick={() => setPage(Math.min(totalPages, page + 1))} disabled={page === totalPages}
+              style={{
+                padding: "8px 14px", borderRadius: 20, border: "1px solid #eff3f4", fontFamily: "inherit",
+                background: page === totalPages ? "#f7f9fa" : "#fff",
+                cursor: page === totalPages ? "default" : "pointer",
+                color: page === totalPages ? "#c4cfd6" : "#536471", fontSize: 14, fontWeight: 600,
+              }}>다음 →</button>
+          </div>
+        )}
+
+        <div style={{ height: 40 }} />
+      </div>
+
+      {/* Lightbox */}
+      {lightboxImg && (
+        <div onClick={() => setLightboxImg(null)} style={{
+          position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
+          background: "rgba(0,0,0,0.9)", zIndex: 100,
+          display: "flex", alignItems: "center", justifyContent: "center",
+          cursor: "pointer",
+        }}>
+          <button onClick={() => setLightboxImg(null)} style={{
+            position: "absolute", top: 16, right: 16,
+            background: "rgba(255,255,255,0.2)", border: "none", borderRadius: "50%",
+            width: 40, height: 40, cursor: "pointer", color: "#fff",
+            fontSize: 22, fontWeight: 700, display: "flex",
+            alignItems: "center", justifyContent: "center", zIndex: 101,
+          }}>×</button>
+          <img src={lightboxImg} onClick={(e) => e.stopPropagation()} style={{
+            maxWidth: "95%", maxHeight: "90vh", objectFit: "contain",
+            borderRadius: 4, cursor: "default",
+          }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<MemoApp />);
+</script>
+<script>
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(e => console.log('SW:', e));
+}
+</script>
+</body>
+</html>
