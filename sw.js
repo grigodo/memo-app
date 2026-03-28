@@ -1,5 +1,5 @@
-const CACHE_NAME = 'memo-v15';
-const ASSETS = ['/', '/index.html', '/icon-192.png', '/icon-512.png'];
+const CACHE_NAME = 'memo-v17';
+const ASSETS = ['/memo-app/', '/memo-app/index.html', '/memo-app/icon-192.png', '/memo-app/icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE_NAME).then(c => c.addAll(ASSETS)));

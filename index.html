@@ -6,9 +6,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <title>메모</title>
-<link rel="manifest" href="/manifest.json">
-<link rel="apple-touch-icon" href="/icon-192.png">
-<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="manifest" href="/memo-app/manifest.json">
+<link rel="apple-touch-icon" href="/memo-app/icon-192.png">
+<link rel="icon" type="image/png" href="/memo-app/icon-192.png">
 <style>
   @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css');
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -1061,7 +1061,7 @@ ReactDOM.createRoot(document.getElementById("root")).render(<MemoApp />);
 </script>
 <script>
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch(e => console.log('SW:', e));
+  navigator.serviceWorker.register('/memo-app/sw.js').catch(e => console.log('SW:', e));
 }
 </script>
 </body>
